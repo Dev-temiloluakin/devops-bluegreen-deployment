@@ -1,0 +1,102 @@
+# Docker Compose Configuration for Blue/Green Deployment
+# This file defines all services and how they communicate
+
+version: '3.8'
+
+services:
+  # Nginx: The traffic director (reverse proxy)
+  # Routes requests to Blue or Green based on health
+  nginx:
+    image: nginx:alpine
+    container_name: nginx_proxy
+    ports:
+      - "8080:80"  # Public endpoint: http://localhost:8080
+    volumes:
+      # Mount nginx config template
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # Shared log volume for Stage 3 monitoring
+      - nginx_logs:/var/log/nginx
+    environment:
+      # These variables are substituted into nginx.conf.template
+      - ACTIVE_POOL=${ACTIVE_POOL}
+      - BLUE_HOST=app_blue
+      - GREEN_HOST=app_green
+      - BLUE_PORT=${PORT:-3000}
+      - GREEN_PORT=${PORT:-3000}
+    command: >
+      sh -c "mkdir -p /var/log/nginx &&
+             rm -f /var/log/nginx/access.log /var/log/nginx/error.log &&
+             touch /var/log/nginx/access.log /var/log/nginx/error.log &&
+             /docker-entrypoint.sh nginx -g 'daemon off;'"
+    depends_on:
+      - app_blue
+      - app_green
+    networks:
+      - app_network
+
+  # Blue App: Primary application instance
+  app_blue:
+    image: ${BLUE_IMAGE}
+    container_name: app_blue
+    ports:
+      - "8081:${PORT:-3000}"  # Direct access for chaos testing
+    environment:
+      - APP_POOL=blue
+      - RELEASE_ID=${RELEASE_ID_BLUE}
+      - PORT=${PORT:-3000}
+    networks:
+      - app_network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:${PORT:-3000}/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+
+  # Green App: Backup application instance
+  app_green:
+    image: ${GREEN_IMAGE}
+    container_name: app_green
+    ports:
+      - "8082:${PORT:-3000}"  # Direct access for chaos testing
+    environment:
+      - APP_POOL=green
+      - RELEASE_ID=${RELEASE_ID_GREEN}
+      - PORT=${PORT:-3000}
+    networks:
+      - app_network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:${PORT:-3000}/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+
+  # Alert Watcher: Monitors Nginx logs and sends Slack alerts (Stage 3)
+  alert_watcher:
+    build:
+      context: ./watcher
+      dockerfile: Dockerfile
+    container_name: alert_watcher
+    volumes:
+      - nginx_logs:/logs:ro  # Read-only access to Nginx logs
+    environment:
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL}
+      - ACTIVE_POOL=${ACTIVE_POOL}
+      - ERROR_RATE_THRESHOLD=${ERROR_RATE_THRESHOLD:-2}
+      - WINDOW_SIZE=${WINDOW_SIZE:-200}
+      - ALERT_COOLDOWN_SEC=${ALERT_COOLDOWN_SEC:-300}
+      - LOG_FILE=/logs/access.log
+      - OPERATOR_NAME=${OPERATOR_NAME:-Akinbile Terdo}
+    depends_on:
+      - nginx
+    networks:
+      - app_network
+    restart: unless-stopped
+
+# Shared volume for Nginx logs
+volumes:
+  nginx_logs:
+
+# Network for all containers to communicate
+networks:
+  app_network:
+    driver: bridge

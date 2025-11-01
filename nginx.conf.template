@@ -1,0 +1,61 @@
+# Nginx Configuration Template for Blue/Green Deployment
+
+# Custom log format capturing detailed request information
+log_format detailed '$remote_addr - $remote_user [$time_local] '
+                    '"$request" $status $body_bytes_sent '
+                    '"$http_referer" "$http_user_agent" '
+                    'pool=$upstream_http_x_app_pool '
+                    'release=$upstream_http_x_release_id '
+                    'upstream_status=$upstream_status '
+                    'upstream=$upstream_addr '
+                    'request_time=$request_time '
+                    'upstream_response_time=$upstream_response_time';
+
+# Single upstream with primary and backup servers
+upstream app_pool {
+    # Primary server (based on ACTIVE_POOL)
+    server ${BLUE_HOST}:${BLUE_PORT} max_fails=2 fail_timeout=10s;
+    # Backup server (automatically used when primary fails)
+    server ${GREEN_HOST}:${GREEN_PORT} backup max_fails=2 fail_timeout=10s;
+}
+
+# Main server block
+server {
+    listen 80;
+    
+    # Dual logging: to file for watcher AND stdout for docker logs
+    access_log /var/log/nginx/access.log detailed;
+    access_log /dev/stdout detailed;
+    error_log /var/log/nginx/error.log warn;
+    error_log /dev/stderr warn;
+
+    # Health check endpoint
+    location /nginx-health {
+        access_log off;
+        return 200 "Nginx OK\n";
+        add_header Content-Type text/plain;
+    }
+
+    # Main application endpoint with automatic failover
+    location / {
+        proxy_pass http://app_pool;
+        
+        # Preserve headers
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+        # Fast failover timeouts
+        proxy_connect_timeout 2s;
+        proxy_send_timeout 3s;
+        proxy_read_timeout 3s;
+        
+        # Retry on errors, timeouts, and 5xx responses
+        proxy_next_upstream error timeout http_500 http_502 http_503 http_504;
+        proxy_next_upstream_tries 2;
+        proxy_next_upstream_timeout 10s;
+
+        # No buffering for faster failover
+        proxy_buffering off;
+    }
+}

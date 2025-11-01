@@ -1,0 +1,26 @@
+# Environment variables (contains secrets!)
+.env
+
+# Docker volumes
+volumes/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+watcher/__pycache__/
+
+# Logs
+*.log
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+.DS_Store?
+._*
